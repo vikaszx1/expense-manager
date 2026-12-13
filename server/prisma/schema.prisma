@@ -1,0 +1,147 @@
+// Expense & Purchase Management System - Prisma schema (PostgreSQL)
+// Money fields use Decimal(12,2) - never Float for currency.
+// Display IDs (EXP-0001, PUR-0001, ...) are derived from the numeric id in the API layer.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+
+// ---------- Enums ----------
+
+enum PaymentMode {
+  CASH
+  UPI
+  BANK
+  CARD
+}
+
+enum ExpenseCategory {
+  RENT
+  ELECTRICITY
+  INTERNET
+  TRAVEL
+  STATIONERY
+  MAINTENANCE
+  EMPLOYEE_EXPENSES
+  MISCELLANEOUS
+}
+
+enum PurchaseCategory {
+  OFFICE_EQUIPMENT
+  IT_HARDWARE
+  SOFTWARE
+  FURNITURE
+  SUPPLIES
+  SERVICES
+  OTHER
+}
+
+enum PaymentStatus {
+  PAID
+  PARTIAL
+  UNPAID
+}
+
+enum RegistrationStatus {
+  REGISTERED     // GST registered - GSTIN required
+  UNREGISTERED
+  COMPOSITION
+}
+
+enum TransactionType {
+  INCOME
+  EXPENSE
+  PURCHASE_PAYMENT
+  INTERNAL_TRANSFER // recorded, but NOT counted as a business expense
+  ADVANCE           // recorded, but NOT counted as a business expense
+}
+
+// ---------- Models ----------
+
+model Vendor {
+  id                 Int                @id @default(autoincrement())
+  name               String
+  contactNumber      String
+  gstin              String?            @unique
+  registrationStatus RegistrationStatus
+  address            String
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  purchases Purchase[]
+}
+
+model Expense {
+  id            Int             @id @default(autoincrement())
+  date          DateTime        @db.Date
+  description   String
+  category      ExpenseCategory
+  amount        Decimal         @db.Decimal(12, 2) // base amount before GST
+  paymentMode   PaymentMode
+  gstApplicable Boolean         @default(false)
+  gstRate       Decimal         @default(0) @db.Decimal(5, 2) // 0, 5, 12, 18, 28
+  gstAmount     Decimal         @default(0) @db.Decimal(12, 2) // computed on server
+  totalAmount   Decimal         @db.Decimal(12, 2)             // computed on server
+  billReference String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  transaction Transaction? // auto-created ledger entry
+
+  @@index([date])
+  @@index([category])
+}
+
+model Purchase {
+  id             Int              @id @default(autoincrement())
+  purchaseDate   DateTime         @db.Date
+  vendorId       Int
+  vendor         Vendor           @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  invoiceNumber  String
+  category       PurchaseCategory
+  taxableAmount  Decimal          @db.Decimal(12, 2)
+  gstRate        Decimal          @default(0) @db.Decimal(5, 2)
+  gstAmount      Decimal          @default(0) @db.Decimal(12, 2) // computed
+  invoiceTotal   Decimal          @db.Decimal(12, 2)             // computed
+  amountPaid     Decimal          @default(0) @db.Decimal(12, 2) // = SUM(linked PURCHASE_PAYMENT txns)
+  balanceDue     Decimal          @db.Decimal(12, 2)             // computed
+  paymentStatus  PaymentStatus    @default(UNPAID)               // computed
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  transactions Transaction[]
+
+  @@unique([vendorId, invoiceNumber]) // same vendor can't repeat an invoice no.
+  @@index([purchaseDate])
+}
+
+model Transaction {
+  id          Int             @id @default(autoincrement())
+  date        DateTime        @db.Date
+  type        TransactionType
+  description String
+  paymentMode PaymentMode
+  amount      Decimal         @db.Decimal(12, 2)
+  remarks     String?
+
+  // Reference: at most one is set (validated in service layer).
+  // EXPENSE txns are created automatically from the Expenses module (expenseId set),
+  // PURCHASE_PAYMENT txns must point to a purchase.
+  purchaseId Int?
+  purchase   Purchase? @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  expenseId  Int?      @unique // one ledger entry per expense
+  expense    Expense?  @relation(fields: [expenseId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([date])
+  @@index([type])
+  @@index([purchaseId])
+}
